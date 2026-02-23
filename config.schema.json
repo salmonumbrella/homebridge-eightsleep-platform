@@ -10,6 +10,16 @@
         "type": "string",
         "required": true,
         "default": "EightSleepPod"
+      },
+      "email": {
+        "title": "Eight Sleep Email",
+        "type": "string",
+        "required": true
+      },
+      "password": {
+        "title": "Eight Sleep Password",
+        "type": "string",
+        "required": true
       }
     }
   }

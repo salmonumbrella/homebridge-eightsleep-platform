@@ -1,0 +1,10 @@
+# lefthook.yml
+# Pre-commit and pre-push hooks
+pre-commit:
+  commands:
+    lint:
+      glob: "*.{ts,tsx,js,jsx}"
+      run: pnpm oxlint -c ./oxlintrc.json {staged_files}
+    format:
+      glob: "*.{ts,tsx,js,jsx,json}"
+      run: pnpm oxfmt --check {staged_files}

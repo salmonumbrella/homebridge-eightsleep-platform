@@ -1,50 +1,46 @@
 {
-  "displayName": "Eightsleep Platform",
   "name": "homebridge-eightsleep-pod",
-  "version": "2.4.4",
+  "displayName": "Eightsleep Platform",
+  "version": "3.1.0",
   "description": "eightsleep platform plugin for homebridge",
+  "keywords": [
+    "bed",
+    "eightsleep",
+    "homebridge-plugin",
+    "platform",
+    "pod"
+  ],
+  "bugs": {
+    "url": "https://github.com/tjmehta/homebridge-eightsleep-pod/issues"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git://github.com/tjmehta/homebridge-eightsleep-pod.git"
   },
-  "bugs": {
-    "url": "https://github.com/tjmehta/homebridge-eightsleep-pod/issues"
-  },
-  "engines": {
-    "node": ">=10.17.0",
-    "homebridge": ">0.4.53"
-  },
   "main": "dist/index.js",
   "scripts": {
-    "test": "npm run lint",
-    "lint": "eslint src/**.ts",
-    "watch": "npm run build && npm link && nodemon",
+    "lint": "oxlint -c ./oxlintrc.json src/",
+    "format": "oxfmt src/",
+    "format:check": "oxfmt --check src/",
+    "test": "tsx --test src/**/*.spec.ts",
     "build": "rimraf ./dist && tsc",
-    "prepublishOnly": "npm run lint && npm run build"
-  },
-  "keywords": [
-    "homebridge-plugin",
-    "eightsleep",
-    "pod",
-    "platform",
-    "bed"
-  ],
-  "dependencies": {
-    "eightsleep": "^1.5.3",
-    "memoize-concurrent": "^1.2.2",
-    "mimic-fn": "^3.0.0"
+    "prepare": "lefthook install || true",
+    "prepublishOnly": "pnpm lint && pnpm format:check && pnpm test && pnpm build"
   },
   "devDependencies": {
-    "@types/node": "^14.0.11",
-    "@typescript-eslint/eslint-plugin": "^3.1.0",
-    "@typescript-eslint/parser": "^3.1.0",
-    "eslint": "^7.2.0",
-    "homebridge": "^1.1.0",
-    "nodemon": "^2.0.4",
-    "prettier": "^2.0.5",
+    "@types/node": "^18.0.0",
+    "homebridge": "^1.6.0",
+    "lefthook": "^1.11.0",
+    "oxfmt": "^0.34.0",
+    "oxlint": "^0.16.0",
     "rimraf": "^3.0.2",
-    "ts-node": "^8.10.2",
-    "typescript": "^3.9.5"
-  }
+    "tsx": "^4.20.6",
+    "typescript": "^5.0.0"
+  },
+  "engines": {
+    "homebridge": ">=1.6.0",
+    "node": ">=20.19.0"
+  },
+  "packageManager": "pnpm@10.28.0"
 }

@@ -1,164 +1,251 @@
+import { EightSleepClient } from "./EightSleepClient";
 import {
-  DeviceStatusType,
-  SideStatusType,
-} from 'eightsleep/dist/cjs/validateDeviceStatus'
-import { Levels, Sides } from 'eightsleep/dist/cjs/EightSleepAppApi'
+  HotFlashStatus,
+  Level,
+  NextAlarmInfo,
+  RoutinesResponse,
+  Side,
+  TemperatureStatus,
+} from "./types";
 
-import BaseError from 'baseerr'
-import EightSleep from 'eightsleep'
-import memoConcurrent from 'memoize-concurrent'
-
-export type OptsType = {
-  clientApi: EightSleep
-  deviceId: string
-}
-
-class MapWithClear<K, V> extends Map<K, V> {
-  async clear() {
-    Array.from(this.keys()).forEach((key) => this.delete(key))
-  }
+interface EightSleepPodOpts {
+  client: EightSleepClient;
+  userId: string;
+  deviceId: string;
+  side: Side;
 }
 
 export default class EightSleepPod {
-  private readonly clientApi: EightSleep
-  private readonly deviceId: string
+  private readonly client: EightSleepClient;
+  private readonly userId: string;
+  private readonly deviceId: string;
+  private readonly side: Side;
 
-  private readonly setLevelCache: MapWithClear<
-    string,
-    { data: Promise<DeviceStatusType>; maxAge: number }
-  >
+  // Temperature status cache (short TTL to absorb HomeKit burst reads)
+  private statusCache: TemperatureStatus | null = null;
+  private statusCacheExpiry: number = 0;
+  private static readonly STATUS_CACHE_TTL = 2500; // 2.5 seconds
 
-  private readonly setOnOffCache: MapWithClear<
-    string,
-    { data: Promise<DeviceStatusType>; maxAge: number }
-  >
+  // Routine cache (5-minute TTL)
+  private routinesCache: RoutinesResponse | null = null;
+  private routinesCacheExpiry: number = 0;
+  private static readonly CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
-  constructor({ clientApi, deviceId }: OptsType) {
-    this.clientApi = clientApi
-    this.deviceId = deviceId
-    this.setLevelCache = new MapWithClear()
-    this.setOnOffCache = new MapWithClear()
+  constructor(opts: EightSleepPodOpts) {
+    this.client = opts.client;
+    this.userId = opts.userId;
+    this.deviceId = opts.deviceId;
+    this.side = opts.side;
   }
 
-  getDeviceStatus = memoConcurrent(() =>
-    this.clientApi.getAppApiClient().getDeviceStatus(this.deviceId),
-  )
-
-  getStatus = async (side: Sides = Sides.SOLO) => {
-    const deviceStatus = await this.getDeviceStatus()
-    const sideStatus = deviceStatus[side] as SideStatusType | undefined
-    if (!sideStatus) {
-      throw new BaseError('invalid deviceStatus', { deviceStatus, side })
+  private async getTemperatureStatus(forceRefresh = false): Promise<TemperatureStatus> {
+    if (!forceRefresh && this.statusCache && Date.now() < this.statusCacheExpiry) {
+      return this.statusCache;
     }
-    return sideStatus
+    const status = await this.client.getTemperatureStatus(this.userId);
+    this.statusCache = status;
+    this.statusCacheExpiry = Date.now() + EightSleepPod.STATUS_CACHE_TTL;
+    return status;
   }
 
-  turnOn = memoConcurrent(
-    async (side: Sides = Sides.SOLO) => {
-      return await this.clientApi
-        .getAppApiClient()
-        .setDeviceSideOn(this.deviceId, side)
-    },
-    {
-      cacheKey: (args) => {
-        const cache = this.setOnOffCache
-        const key = (args[0] || Sides.SOLO) as string
-        const cached:
-          | { data: Promise<DeviceStatusType>; maxAge: number }
-          | undefined = cache.get(key)
-        cache.clear()
-        if (cached != null) {
-          cache.set(key, cached)
-        }
-        return key
-      },
-      cache: this.setOnOffCache,
-    },
-  )
-
-  turnOff = memoConcurrent(
-    async (side: Sides = Sides.SOLO) => {
-      return await this.clientApi
-        .getAppApiClient()
-        .setDeviceSideOff(this.deviceId, side)
-    },
-    {
-      cacheKey: (args) => {
-        const cache = this.setOnOffCache
-        const key = (args[0] || Sides.SOLO) as string
-        const cached:
-          | { data: Promise<DeviceStatusType>; maxAge: number }
-          | undefined = cache.get(key)
-        cache.clear()
-        if (cached != null) {
-          cache.set(key, cached)
-        }
-        return key
-      },
-      cache: this.setOnOffCache,
-    },
-  )
-
-  async isOn(side: Sides = Sides.SOLO): Promise<boolean> {
-    const sideStatus = await this.getStatus(side)
-    return sideStatus.currentActivity !== 'off'
+  private invalidateStatusCache(): void {
+    this.statusCache = null;
+    this.statusCacheExpiry = 0;
   }
 
-  async getLevel(side: Sides = Sides.SOLO) {
-    const sideStatus = await this.getStatus(side)
-    return sideStatus.currentTargetLevel || 0
+  async isOn(): Promise<boolean> {
+    const status = await this.getTemperatureStatus();
+    return status.currentState.type !== "off";
   }
 
-  setLevel = memoConcurrent(
-    async (side: Sides = Sides.SOLO, level: Levels) => {
-      return await this.clientApi
-        .getAppApiClient()
-        .setDeviceSideLevel(this.deviceId, side, level)
-    },
-    {
-      cacheKey: ([side, level]) => {
-        const cache = this.setLevelCache
-        const key = `${side || Sides.SOLO}::${level}`
-        const cached:
-          | { data: Promise<DeviceStatusType>; maxAge: number }
-          | undefined = cache.get(key)
-        cache.clear()
-        if (cached != null) {
-          cache.set(key, cached)
-        }
-        return key
-      },
-      cache: this.setLevelCache,
-    },
-  )
+  async turnOn(): Promise<void> {
+    await this.client.turnOn(this.userId);
+    this.invalidateStatusCache();
+  }
 
-  getTemperature = memoConcurrent(
-    async () => {
-      const hourAgo: Date = (() => {
-        const d = new Date()
-        d.setHours(d.getHours() - 1)
-        return d
-      })()
-      const json: {
-        metrics?: {
-          roomTemperature?: { timeseries?: Array<{ value: number }> }
+  async turnOff(): Promise<void> {
+    await this.client.turnOff(this.userId);
+    this.invalidateStatusCache();
+  }
+
+  async getStatus(): Promise<TemperatureStatus> {
+    return this.getTemperatureStatus();
+  }
+
+  async getLevel(): Promise<Level> {
+    const status = await this.getTemperatureStatus();
+    return status.currentLevel as Level;
+  }
+
+  async getDeviceHeatingLevel(): Promise<number | null> {
+    try {
+      const levels = await this.client.getDeviceHeatingLevels(this.deviceId);
+      if (this.side === Side.Right) return levels.right;
+      return levels.left;
+    } catch {
+      return null;
+    }
+  }
+
+  async setLevel(level: Level): Promise<void> {
+    await this.client.setLevel(this.userId, level);
+    this.invalidateStatusCache();
+  }
+
+  // Ambient temperature (returns null if endpoint unavailable)
+  async getRoomTemperature(): Promise<number | null> {
+    try {
+      return await this.client.getAmbientTemperature(this.deviceId);
+    } catch {
+      return null;
+    }
+  }
+
+  // Hot flash mode
+  async getHotFlashStatus(): Promise<HotFlashStatus> {
+    return this.client.getHotFlashStatus(this.userId);
+  }
+
+  async activateHotFlash(): Promise<void> {
+    await this.client.activateHotFlash(this.userId);
+    this.invalidateStatusCache();
+  }
+
+  async deactivateHotFlash(): Promise<void> {
+    await this.client.deactivateHotFlash(this.userId);
+    this.invalidateStatusCache();
+  }
+
+  // --- Routines & Alarms ---
+
+  private async getRoutinesData(): Promise<RoutinesResponse> {
+    if (this.routinesCache && Date.now() < this.routinesCacheExpiry) {
+      return this.routinesCache;
+    }
+    const data = await this.client.getRoutines(this.userId);
+    this.routinesCache = data;
+    this.routinesCacheExpiry = Date.now() + EightSleepPod.CACHE_TTL;
+    return data;
+  }
+
+  private invalidateRoutinesCache(): void {
+    this.routinesCache = null;
+    this.routinesCacheExpiry = 0;
+  }
+
+  async getNextAlarm(): Promise<NextAlarmInfo | null> {
+    const data = await this.getRoutinesData();
+    const nextAlarm = data.state.nextAlarm;
+
+    if (!nextAlarm?.alarmId) {
+      // No active next alarm — check for upcoming routine with disabled alarm
+      const upcomingId = data.state.upcomingRoutineId;
+      if (!upcomingId) return null;
+
+      const routine = data.settings.routines.find((r) => r.id === upcomingId);
+      if (!routine || !routine.alarms.length) return null;
+
+      const alarm = routine.alarms[0];
+      const time = routine.override?.alarms[0]?.time ?? alarm.timeWithOffset.time;
+      return {
+        alarmId: alarm.alarmId,
+        routineId: routine.id,
+        enabled: false,
+        time,
+      };
+    }
+
+    // Find the alarm in routines
+    for (const routine of data.settings.routines) {
+      if (routine.override) {
+        for (const alarm of routine.override.alarms) {
+          if (alarm.alarmId === nextAlarm.alarmId) {
+            return {
+              alarmId: nextAlarm.alarmId,
+              routineId: routine.id,
+              enabled: alarm.enabled,
+              time: alarm.time,
+            };
+          }
         }
-      } = await this.clientApi
-        .getAppApiClient()
-        .json(
-          `v1/devices/${
-            this.deviceId
-          }/metrics/ambient?granularity=minute&from=${hourAgo.toISOString()}&scope=humidity&scope=roomTemperature`,
-          200,
-        )
-      const timeseries = json.metrics?.roomTemperature?.timeseries
-      if (timeseries?.length) {
-        return timeseries[timeseries.length - 1].value || 0
       }
-      return 0
-    },
-    {
-      maxAge: 3600,
-    },
-  )
+      for (const alarm of routine.alarms) {
+        if (alarm.alarmId === nextAlarm.alarmId) {
+          return {
+            alarmId: nextAlarm.alarmId,
+            routineId: routine.id,
+            enabled: alarm.enabled,
+            time: alarm.timeWithOffset.time,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async setNextAlarmEnabled(enabled: boolean): Promise<void> {
+    const info = await this.getNextAlarm();
+    if (!info) return;
+
+    // Re-fetch fresh data for mutation
+    this.invalidateRoutinesCache();
+    const data = await this.getRoutinesData();
+    const routine = data.settings.routines.find((r) => r.id === info.routineId);
+    if (!routine) return;
+
+    if (routine.override) {
+      for (const alarm of routine.override.alarms) {
+        if (alarm.alarmId === info.alarmId) {
+          alarm.enabled = enabled;
+          alarm.disabledIndividually = !enabled;
+          await this.client.updateRoutine(this.userId, routine.id, routine);
+          this.invalidateRoutinesCache();
+          return;
+        }
+      }
+    }
+
+    for (const alarm of routine.alarms) {
+      if (alarm.alarmId === info.alarmId) {
+        alarm.enabled = enabled;
+        alarm.disabledIndividually = !enabled;
+        await this.client.updateRoutine(this.userId, routine.id, routine);
+        this.invalidateRoutinesCache();
+        return;
+      }
+    }
+  }
+
+  async setNextAlarmTime(timeHHMMSS: string): Promise<void> {
+    const info = await this.getNextAlarm();
+    if (!info) return;
+
+    // Re-fetch fresh data for mutation
+    this.invalidateRoutinesCache();
+    const data = await this.getRoutinesData();
+    const routine = data.settings.routines.find((r) => r.id === info.routineId);
+    if (!routine) return;
+
+    if (routine.override) {
+      for (const alarm of routine.override.alarms) {
+        if (alarm.alarmId === info.alarmId) {
+          alarm.time = timeHHMMSS;
+          await this.client.updateRoutine(this.userId, routine.id, routine);
+          this.invalidateRoutinesCache();
+          return;
+        }
+      }
+    }
+
+    for (const alarm of routine.alarms) {
+      if (alarm.alarmId === info.alarmId) {
+        alarm.timeWithOffset.time = timeHHMMSS;
+        alarm.enabledSince = new Date().toISOString();
+        await this.client.updateRoutine(this.userId, routine.id, routine);
+        this.invalidateRoutinesCache();
+        return;
+      }
+    }
+  }
 }
