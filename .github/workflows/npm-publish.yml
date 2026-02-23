@@ -2,17 +2,25 @@ name: Publish package to npm
 on:
   push:
     tags:
-      - '**'
+      - 'v*'
+      - '*.*.*'
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v1
-      - uses: actions/setup-node@v1
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
         with:
-          node-version: 16
-      - run: npm install
-      - run: npm test
-      - uses: JS-DevTools/npm-publish@v1
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          cache: pnpm
+          node-version: 22.x
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+      - run: pnpm build
+      - uses: JS-DevTools/npm-publish@v3
         with:
           token: ${{ secrets.NPM_TOKEN }}
